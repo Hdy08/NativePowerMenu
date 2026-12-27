@@ -15,7 +15,6 @@ import android.util.Pair;
 import android.util.SparseArray;
 
 import java.lang.reflect.Method;
-import java.util.Set;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
@@ -24,8 +23,8 @@ import de.robv.android.xposed.XposedHelpers;
 /**
  * Replaces the vendor power menu with the AOSP one and applies settings coming from the app.
  *
- * <p>Injection point: {@code com.android.systemui.globalactions.GlobalActionsImpl#showGlobalActions}
- * on ColorOS. HyperOS may load a different implementation from the MIUI plugin APK, so hook the
+ * <p>ColorOS dispatches both show and toggle requests to {@code GlobalActionsImpl}.
+ * HyperOS may load a different implementation from the MIUI plugin APK, so hook the
  * host {@code GlobalActionsComponent} before it dispatches to either implementation.
  *
  * <p>When the module's master switch is off nothing is swallowed, so the stock menu comes back
@@ -35,7 +34,6 @@ final class GlobalActionsHook {
 
     private static final String CLASS_GLOBAL_ACTIONS_IMPL =
             "com.android.systemui.globalactions.GlobalActionsImpl";
-    private static final String METHOD_SHOW_GLOBAL_ACTIONS = "showGlobalActions";
     private static final String CLASS_GLOBAL_ACTIONS_COMPONENT =
             "com.android.systemui.globalactions.GlobalActionsComponent";
     /** {@code StatusBarManager.DISABLE2_GLOBAL_ACTIONS}. */
@@ -69,46 +67,51 @@ final class GlobalActionsHook {
     private void installDefaultHook() {
         Class<?> impl = XposedHelpers.findClass(CLASS_GLOBAL_ACTIONS_IMPL, mClassLoader);
 
-        Set<XC_MethodHook.Unhook> unhooks = XposedBridge.hookAllMethods(
-                impl, METHOD_SHOW_GLOBAL_ACTIONS, new XC_MethodHook() {
-                    @Override
-                    protected void beforeHookedMethod(MethodHookParam param) {
-                        try {
-                            if (param.args == null || param.args.length != 1) {
-                                return;
-                            }
-                            Context context = (Context) XposedHelpers.getObjectField(
-                                    param.thisObject, "mContext");
-                            if (!PowerMenuConfig.get(context).enabled) {
-                                // Master switch off: let ColorOS show its own menu.
-                                ModuleLog.d("module is switched off, keeping the stock power menu");
-                                return;
-                            }
-                            if (XposedHelpers.getBooleanField(param.thisObject, "mDisabled")) {
-                                ModuleLog.d("global actions are disabled by the platform");
-                                param.setResult(null);
-                                return;
-                            }
-                            // Suppress the vendor dialog only after the AOSP layout was shown.
-                            // If the ROM drops that layout, preserve its stock menu rather than
-                            // drawing a non-AOSP approximation or leaving the power key inert.
-                            if (handleShow(context, param.thisObject, param.args[0])) {
-                                param.setResult(null);
-                                ModuleLog.d("ColorOS: replacement power menu shown");
-                            }
-                        } catch (Throwable t) {
-                            ModuleLog.e("handling showGlobalActions failed", t);
-                        }
+        XC_MethodHook hook = new XC_MethodHook() {
+            @Override
+            protected void beforeHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args == null || param.args.length != 1) {
+                        return;
                     }
-                });
+                    Context context = (Context) XposedHelpers.getObjectField(
+                            param.thisObject, "mContext");
+                    if (!PowerMenuConfig.get(context).enabled) {
+                        // Master switch off: let ColorOS show its own menu.
+                        ModuleLog.d("module is switched off, keeping the stock power menu");
+                        return;
+                    }
+                    if (XposedHelpers.getBooleanField(param.thisObject, "mDisabled")) {
+                        ModuleLog.d("global actions are disabled by the platform");
+                        param.setResult(null);
+                        return;
+                    }
+                    // Suppress the vendor dialog only after the AOSP layout was shown.
+                    // If the ROM drops that layout, preserve its stock menu rather than
+                    // drawing a non-AOSP approximation or leaving the power key inert.
+                    if (handleShow(context, param.thisObject, param.args[0])) {
+                        param.setResult(null);
+                        ModuleLog.d("ColorOS: handled " + param.method.getName());
+                    }
+                } catch (Throwable t) {
+                    ModuleLog.e("handling " + param.method.getName() + " failed", t);
+                }
+            }
+        };
 
-        int count = unhooks == null ? 0 : unhooks.size();
+        // On ColorOS 17 the physical key toggles the menu, while requests from apps
+        // still use the older show-only entry point. Both pass the same manager.
+        int count = 0;
+        for (String name : new String[]{"showGlobalActions", "showOrHideGlobalActions"}) {
+            int installed = XposedBridge.hookAllMethods(impl, name, hook).size();
+            if (installed > 0) {
+                count += installed;
+                ModuleLog.d("installed " + installed + " hook(s) on "
+                        + CLASS_GLOBAL_ACTIONS_IMPL + "#" + name);
+            }
+        }
         if (count == 0) {
-            ModuleLog.w("no " + METHOD_SHOW_GLOBAL_ACTIONS + " method found on "
-                    + CLASS_GLOBAL_ACTIONS_IMPL + " - nothing was hooked");
-        } else {
-            ModuleLog.d("installed " + count + " hook(s) on "
-                    + CLASS_GLOBAL_ACTIONS_IMPL + "#" + METHOD_SHOW_GLOBAL_ACTIONS);
+            ModuleLog.w("no compatible power menu method on " + CLASS_GLOBAL_ACTIONS_IMPL);
         }
     }
 

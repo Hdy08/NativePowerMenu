@@ -50,7 +50,6 @@ final class SystemServerHook {
     private static final String METHOD_MODIFY_PRESS_TIMEOUT = "modifyPressTimeout";
     /** {@code SingleKeyGestureDetectorExtImpl.PRESS_TYPE_VERY_LONG}. */
     private static final int PRESS_TYPE_VERY_LONG = 1;
-    private static final int KEYCODE_POWER = 26;
 
     /** Written by the carrier hook, read by the key-rule hook; both live in system_server. */
     private static volatile int sLongPressTimeoutMs;
@@ -155,19 +154,9 @@ final class SystemServerHook {
     }
 
     /**
-     * The lever that matters on ColorOS.
-     *
-     * <p>{@code SingleKeyGestureDetector.interceptKeyDown()} schedules the very-long-press message
-     * as {@code mSingleKeyGestureDetectorExt.modifyPressTimeout(1, rule.getVeryLongPressTimeoutMs(),
-     * event)}, and ColorOS' implementation returns a hardcoded {@code 2500} for the power key. That
-     * message is what ends up in {@code powerVeryLongPress() -> showGlobalActions()} - the long-press
-     * timeout is never even consulted on this device (verified from the LSPosed log: the key press
-     * and {@code showGlobalActions()} are 2.5 s apart while
-     * {@code PowerKeyRule#getLongPressTimeoutMs()} reports 500 ms and its {@code onLongPress} never
-     * fires).
-     *
-     * <p>So this hook replaces that hardcoded value, and records it: it is the device's real default,
-     * which the settings screen shows.
+     * ColorOS overrides the rule's timeout when scheduling the very-long press.
+     * ColorOS 16 passes the KeyEvent, 17 passes the rule's key code directly.
+     * Early presses also go through this method and must retain their own delay.
      */
     private boolean installVeryLongPressHook() {
         Class<?> ext;
@@ -178,40 +167,47 @@ final class SystemServerHook {
             return false;
         }
 
-        int count = XposedBridge.hookAllMethods(ext, METHOD_MODIFY_PRESS_TIMEOUT, new XC_MethodHook() {
+        XC_MethodHook hook = new XC_MethodHook() {
             @Override
             protected void afterHookedMethod(MethodHookParam param) {
                 try {
-                    int configured = sLongPressTimeoutMs;
-                    if (param.args == null || param.args.length != 3
-                            || !(param.args[0] instanceof Integer)
-                            || !(param.args[2] instanceof KeyEvent)) {
-                        return;
-                    }
                     if ((Integer) param.args[0] != PRESS_TYPE_VERY_LONG
-                            || ((KeyEvent) param.args[2]).getKeyCode() != KEYCODE_POWER) {
+                            || !(param.getResult() instanceof Long)) {
                         return;
                     }
-                    int deviceValue = 0;
-                    if (param.getResult() instanceof Long) {
-                        deviceValue = (int) (long) (Long) param.getResult();
-                        if (deviceValue > 0 && deviceValue <= 60000) {
-                            // This - not the 500 ms the plain long-press rule reports - is the value
-                            // the device really uses, so it is the one the settings screen calls
-                            // "default". Recorded even when no override is set.
-                            sFrameworkTimeoutMs = deviceValue;
-                        }
+                    Object key = param.args[2];
+                    int keyCode = key instanceof KeyEvent ? ((KeyEvent) key).getKeyCode()
+                            : key instanceof Integer ? (Integer) key : KeyEvent.KEYCODE_UNKNOWN;
+                    if (keyCode != KeyEvent.KEYCODE_POWER) {
+                        return;
                     }
+                    long deviceValue = (Long) param.getResult();
+                    if (deviceValue <= 0 || deviceValue > 60000) {
+                        return;
+                    }
+                    sFrameworkTimeoutMs = (int) deviceValue;
+                    int configured = sLongPressTimeoutMs;
                     if (configured > 0) {
                         param.setResult((long) configured);
-                        logApplied(deviceValue, configured);
                     }
+                    logApplied((int) deviceValue, configured > 0 ? configured : (int) deviceValue);
                 } catch (Throwable t) {
-                    // Never let this hurt the input path; the device value stays in place.
                     ModuleLog.w("system_server: could not apply the timeout: " + t);
                 }
             }
-        }).size();
+        };
+        int count = 0;
+        for (Class<?> keyType : new Class<?>[]{KeyEvent.class, int.class}) {
+            Method method = XposedHelpers.findMethodExactIfExists(ext,
+                    METHOD_MODIFY_PRESS_TIMEOUT, int.class, long.class, keyType);
+            if (method != null && method.getReturnType() == long.class) {
+                XposedBridge.hookMethod(method, hook);
+                count++;
+                if (keyType == int.class) {
+                    installReleaseTimeoutHook();
+                }
+            }
+        }
 
         if (count == 0) {
             ModuleLog.w("system_server: " + METHOD_MODIFY_PRESS_TIMEOUT + " not found on "
@@ -222,6 +218,34 @@ final class SystemServerHook {
         ModuleLog.d("system_server: hooked " + count + " " + METHOD_MODIFY_PRESS_TIMEOUT
                 + " method(s) on " + CLASS_SINGLE_KEY_EXT);
         return true;
+    }
+
+    /**
+     * On ColorOS 17 interceptKeyUp compares against the rule directly, skipping
+     * modifyPressTimeout. Without this, releasing at 4 s with a 5 s setting can
+     * leave the menu scheduled because the framework threshold is only 3.5 s.
+     */
+    private void installReleaseTimeoutHook() {
+        try {
+            Class<?> powerRule = XposedHelpers.findClass(CLASS_POWER_KEY_RULE, mClassLoader);
+            Method timeout = powerRule.getMethod("getVeryLongPressTimeoutMs");
+            if (timeout.getReturnType() != long.class) {
+                return;
+            }
+            // The method is inherited from SingleKeyRule, shared with non-power keys.
+            XposedBridge.hookMethod(timeout, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    int configured = sLongPressTimeoutMs;
+                    if (configured > 0 && powerRule.isInstance(param.thisObject)
+                            && param.getResult() instanceof Long) {
+                        param.setResult((long) configured);
+                    }
+                }
+            });
+        } catch (Throwable t) {
+            ModuleLog.w("system_server: could not align power-key release timing", t);
+        }
     }
 
     // ---------------------------------------------------------------- power key timeline

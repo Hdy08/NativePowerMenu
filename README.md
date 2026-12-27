@@ -6,9 +6,9 @@
 ```
 长按电源键
    └── system_server: PhoneWindowManager
-         └── IStatusBarService.showGlobalActions()
+         └── StatusBarManagerService → IStatusBar
                └── CommandQueue → GlobalActionsComponent
-                     ├── ColorOS: 在 GlobalActionsImpl 替换厂商菜单
+                     ├── ColorOS: 在 GlobalActionsImpl 处理 showGlobalActions / showOrHideGlobalActions
                      └── HyperOS: 在分发到系统实现或小米插件之前替换菜单
                            └── 两者均使用设备自带的 AOSP global_actions_grid_lite
 ```
@@ -75,7 +75,14 @@
 
 ### 长按电源键延迟
 
-系统里「按住电源键多久弹出电源菜单」由 `PhoneWindowManager` 的一条按键规则决定：
+**ColorOS 17（PJZ110_17.0.2.300）** 的电源键通过 `showOrHideGlobalActions` 切换菜单，
+应用请求仍可走 `showGlobalActions`。模块从 2.4.1 起同时处理这两个入口。
+`SingleKeyGestureDetector.startVeryLongPress()` 调用 `modifyPressTimeout(1, timeout, keyCode)`，
+第三个参数从 `KeyEvent` 改为整数键码。模块兼容两种签名，只对电源键的超长按替换这个延时。
+松键时系统直接读取 `getVeryLongPressTimeoutMs()`，模块同步电源键规则的阈值，
+避免配置为 5 秒时在第 4 秒松手仍弹出菜单。
+
+**ColorOS 16 的按键路径**由 `PhoneWindowManager` 的一条按键规则决定：
 `SingleKeyGestureDetector` 用它给出的超时来判定长按，超时后调用 `powerLongPress()` →
 `showGlobalActions()`（也就是本模块替换掉的那个入口）。ColorOS 这一层也确认过：
 `powerLongPress()` 会先问 Oplus 的 `oplusInterceptLongPowerPress()`，它只在**屏幕已熄灭**时截胡
@@ -233,7 +240,8 @@ ColorOS 的超长按挂点仍只处理「pressType = 超长按 且 keyCode = 电
 
 | 日志 | 含义 |
 | --- | --- |
-| `installed 1 hook(s) on ...GlobalActionsImpl#showGlobalActions` | ColorOS 的 SystemUI 挂钩成功 |
+| `installed 1 hook(s) on ...GlobalActionsImpl#showGlobalActions` | ColorOS 的菜单显示入口挂钩成功 |
+| `installed 1 hook(s) on ...GlobalActionsImpl#showOrHideGlobalActions` | ColorOS 17 的电源键菜单切换入口挂钩成功 |
 | `HyperOS: hooked ...GlobalActionsComponent#...` | HyperOS 的 SystemUI 挂钩成功 |
 | `apply receiver installed` | 「保存并应用」的通道就绪 |
 | `system_server: hooked 1 getDisableFlags method(s)` | **系统侧挂钩成功**，缺这行就是作用域没勾「系统框架」 |

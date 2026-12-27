@@ -93,23 +93,21 @@ final class PowerMenuItems {
                     return moduleDrawable(context, R.drawable.ic_bootloader);
                 case RECOVERY:
                     return moduleDrawable(context, R.drawable.ic_recovery);
-                default:
-                    if (hyperOs && LOCKDOWN.equals(key)) {
-                        Drawable hyperOsLockdown = systemUiIcon(
-                                context, "ic_global_actions_lockdown");
-                        if (hyperOsLockdown != null) {
-                            return hyperOsLockdown;
-                        }
+                case LOCKDOWN:
+                    // ColorOS 17 and HyperOS expose the menu icon under this alias.
+                    Drawable lockdown = systemUiIcon(context, "ic_global_actions_lockdown");
+                    if (lockdown != null) {
+                        return lockdown;
                     }
                     Resources res = context.getResources();
-                    int id = frameworkIconId(res, key);
-                    if (id == 0 && hyperOs && LOCKDOWN.equals(key)) {
-                        id = ResourceLookup.drawableId(
+                    int lockId = frameworkIconId(res, key);
+                    if (lockId == 0) {
+                        lockId = ResourceLookup.drawableId(
                                 res, ResourceLookup.PKG_ANDROID, "ic_lock_lockdown_round");
-                        if (id == 0) {
-                            id = android.R.drawable.ic_lock_lock;
-                        }
                     }
+                    return context.getDrawable(lockId != 0 ? lockId : android.R.drawable.ic_lock_lock);
+                default:
+                    int id = frameworkIconId(context.getResources(), key);
                     return id != 0 ? context.getDrawable(id) : null;
             }
         } catch (Throwable t) {
